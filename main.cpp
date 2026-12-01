@@ -52,7 +52,7 @@ int main(int argc, char* argv[]) {
     QLockFile lockFile(lockPath);
 
     if(! lockFile.tryLock(100)) {
-        qWarning() << "also running, see lock" << lockPath;
+        qWarning() << "already running, see lock" << lockPath;
         return 1;
     }
 

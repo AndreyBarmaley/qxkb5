@@ -151,6 +151,7 @@ struct XcbConnection {
 
     QString getSymbolsLabel(void) const;
     QStringList getPropertyStringList(xcb_window_t win, xcb_atom_t prop) const;
+    QPair<QString, QString> getWindowClass(xcb_window_t win) const;
 
     template<typename Reply, typename Cookie>
     ReplyError<Reply> getReply2(std::function<Reply*(xcb_connection_t*, Cookie, xcb_generic_error_t**)> func, Cookie cookie) const {

@@ -103,12 +103,18 @@ MainSettings::MainSettings(const QString & globalConfigPath, QWidget *parent) : 
     menu->addAction(actionExit);
 
     initXkbLayoutIcons();
-    int index = xcb->getXkbLayout();
 
     trayIcon = new QSystemTrayIcon(this);
-    trayIcon->setIcon(layoutIcons.at(index));
     trayIcon->setToolTip(version);
     trayIcon->setContextMenu(menu);
+
+    if(int index = xcb->getXkbLayout();
+       0 <= index && index < layoutIcons.size()) {
+        trayIcon->setIcon(layoutIcons.at(index));
+    } else {
+        qWarning() << "invalid icon index: " << index << layoutIcons.size();
+    }
+
     trayIcon->show();
 
     /*
@@ -180,7 +186,13 @@ void MainSettings::startupModmap(void) {
 
 void MainSettings::startupProcess(void) {
     if(ui->checkBoxStartup->isChecked() && ! ui->lineEditStartup->text().isEmpty()) {
-        QStringList args = ui->lineEditStartup->text().split(QRegularExpression("\\s+"));
+        QStringList args = QProcess::splitCommand(ui->lineEditStartup->text());
+
+        if(args.isEmpty()) {
+            qWarning() << "args empty";
+            return;
+        }
+
         auto cmd = args.front();
         args.pop_front();
 
@@ -303,8 +315,13 @@ void MainSettings::allowIconsPath(bool) {
 
 void MainSettings::iconAttributeChanged(void) {
     initXkbLayoutIcons();
-    int index = xcb->getXkbLayout();
-    trayIcon->setIcon(layoutIcons.at(index));
+
+    if(int index = xcb->getXkbLayout();
+       0 <= index && index < layoutIcons.size()) {
+        trayIcon->setIcon(layoutIcons.at(index));
+    } else {
+        qWarning() << "invalid icon index: " << index << layoutIcons.size();
+    }
 }
 
 void MainSettings::selectTextColor(void) {
@@ -675,13 +692,16 @@ void MainSettings::cacheItemClicked(QTreeWidgetItem* item, int column) {
 
 void MainSettings::windowRestoreTitle(xcb_window_t win) {
     if(XCB_WINDOW_NONE != win) {
-        auto list = xcb->getPropertyStringList(win, XCB_ATOM_WM_CLASS);
+        auto [class1, class2] = xcb->getWindowClass(win);
 
-        if(! list.empty() && ! skipClasses.contains(list.front(), Qt::CaseInsensitive)) {
-            if(auto item = cacheFindItem(list.front(), list.back())) {
-                auto title = item->data(0, Qt::UserRole).toString();
-                xcb->setWindowName(win, title.toStdString());
-            }
+        if(class1.isEmpty() || skipClasses.contains(class1, Qt::CaseInsensitive)
+           || skipClasses.contains(class2, Qt::CaseInsensitive)) {
+            return;
+        }
+
+        if(auto item = cacheFindItem(class1, class2)) {
+            auto title = item->data(0, Qt::UserRole).toString();
+            xcb->setWindowName(win, title.toStdString());
         }
     }
 }
@@ -697,22 +717,25 @@ void MainSettings::windowUpdateTitle(xcb_window_t win, const QString & title, co
 
 void MainSettings::windowTitleChanged(int win) {
     if(ui->checkBoxChangeTitle->isChecked()) {
-        auto list = xcb->getPropertyStringList(win, XCB_ATOM_WM_CLASS);
+        auto [class1, class2] = xcb->getWindowClass(win);
 
-        if(! list.empty()) {
-            QString title = xcb->getWindowName(win);
-            auto layout = xcb->getXkbLayout();
-            auto names = xcb->getXkbNames();
+        if(class1.isEmpty() || skipClasses.contains(class1, Qt::CaseInsensitive)
+           || skipClasses.contains(class2, Qt::CaseInsensitive)) {
+            return;
+        }
 
-            // update backup title
-            if(auto item = cacheFindItem(list.front(), list.back())) {
-                item->setData(0, Qt::UserRole, title);
-            }
+        QString title = xcb->getWindowName(win);
+        auto layout = xcb->getXkbLayout();
+        auto names = xcb->getXkbNames();
 
-            if(static_cast<int>(prevWindow) == win &&
-               0 <= layout && layout < names.size()) {
-                windowUpdateTitle(prevWindow, title, names.at(layout));
-            }
+        // update backup title
+        if(auto item = cacheFindItem(class1, class2)) {
+            item->setData(0, Qt::UserRole, title);
+        }
+
+        if(static_cast<int>(prevWindow) == win &&
+           0 <= layout && layout < names.size()) {
+            windowUpdateTitle(prevWindow, title, names.at(layout));
         }
     }
 }
@@ -739,16 +762,17 @@ void MainSettings::activeWindowChanged(int win) {
     xcb->setWindowEvents(win, XCB_EVENT_MASK_PROPERTY_CHANGE | XCB_EVENT_MASK_KEY_PRESS);
 
     // update cache
-    auto list = xcb->getPropertyStringList(win, XCB_ATOM_WM_CLASS);
+    auto [class1, class2] = xcb->getWindowClass(win);
 
-    if(list.empty() || skipClasses.contains(list.front(), Qt::CaseInsensitive)) {
+    if(class1.isEmpty() || skipClasses.contains(class1, Qt::CaseInsensitive) ||
+       skipClasses.contains(class2, Qt::CaseInsensitive)) {
         return;
     }
 
     auto layout1 = xcb->getXkbLayout();
     auto names = xcb->getXkbNames();
 
-    if(auto item = cacheFindItem(list.front(), list.back())) {
+    if(auto item = cacheFindItem(class1, class2)) {
         // backup title
         if(item->data(0, Qt::UserRole).isNull()) {
             QString title = xcb->getWindowName(win);
@@ -760,21 +784,19 @@ void MainSettings::activeWindowChanged(int win) {
         if(layout2 != layout1) {
             xcb->switchXkbLayout(layout2);
         }
-    } else
-
+    } else if(0 <= layout1 && layout1 < names.size()) {
         // item not found
-        if(0 <= layout1 && layout1 < names.size()) {
-            QString title = xcb->getWindowName(win);
-            auto item = new QTreeWidgetItem(QStringList() << list.front() << list.back() << names.at(layout1) << "normal");
+        QString title = xcb->getWindowName(win);
+        auto item = new QTreeWidgetItem(QStringList() << class1 << class2 << names.at(layout1) << "normal");
 
-            // title
-            item->setData(0, Qt::UserRole, title);
-            // layout
-            item->setData(2, Qt::UserRole, layout1);
-            // state
-            item->setData(3, Qt::UserRole, int(LayoutState::StateNormal));
-            ui->treeWidgetCache->addTopLevelItem(item);
-        }
+        // title
+        item->setData(0, Qt::UserRole, title);
+        // layout
+        item->setData(2, Qt::UserRole, layout1);
+        // state
+        item->setData(3, Qt::UserRole, int(LayoutState::StateNormal));
+        ui->treeWidgetCache->addTopLevelItem(item);
+    }
 
     windowTitleChanged(win);
 }
@@ -796,14 +818,15 @@ void MainSettings::xkbStateChanged(int layout1) {
         return;
     }
 
-    auto list = xcb->getPropertyStringList(prevWindow, XCB_ATOM_WM_CLASS);
+    auto [class1, class2] = xcb->getWindowClass(prevWindow);
 
-    if(list.empty() || skipClasses.contains(list.front(), Qt::CaseInsensitive)) {
+    if(class1.isEmpty() || skipClasses.contains(class1, Qt::CaseInsensitive) ||
+       skipClasses.contains(class2, Qt::CaseInsensitive)) {
         return;
     }
 
     auto names = xcb->getXkbNames();
-    auto item = cacheFindItem(list.front(), list.back());
+    auto item = cacheFindItem(class1, class2);
 
     if(item) {
         auto state2 = item->data(3, Qt::UserRole).toInt();
@@ -848,14 +871,16 @@ void MainSettings::xkbStateChanged(int layout1) {
             windowUpdateTitle(prevWindow, title, names.at(layout1));
         }
     } else if(0 <= layout1 && layout1 < names.size()) {
-        auto item = new QTreeWidgetItem(QStringList() << list.front() << list.back() << names.at(layout1) << "normal");
+        auto item = new QTreeWidgetItem(QStringList() << class1 << class2 << names.at(layout1) << "normal");
         item->setData(2, Qt::UserRole, layout1);
         item->setData(3, Qt::UserRole, int(LayoutState::StateNormal));
         ui->treeWidgetCache->addTopLevelItem(item);
     }
 
-    if(layout1 < layoutIcons.size()) {
+    if(0 <= layout1 && layout1 < layoutIcons.size()) {
         trayIcon->setIcon(layoutIcons.at(layout1));
+    } else {
+        qWarning() << "invalid icon index: " << layout1 << layoutIcons.size();
     }
 }
 
@@ -1020,7 +1045,8 @@ QString XcbConnection::getAtomName(xcb_atom_t atom) const {
 }
 
 xcb_atom_t XcbConnection::getAtom(const QString & name, bool create) const {
-    auto xcbReply = getReplyFunc2(xcb_intern_atom, conn.get(), create ? 0 : 1, name.length(), name.toStdString().c_str());
+    auto xcbReply = getReplyFunc2(xcb_intern_atom, conn.get(),
+                                  (create ? 0 : 1), name.length(), name.toUtf8().constData());
 
     if(xcbReply.error()) {
         return XCB_ATOM_NONE;
@@ -1037,7 +1063,8 @@ QString XcbConnection::getSymbolsLabel(void) const {
     auto xcbReply = getReplyFunc2(xcb_xkb_get_names, conn.get(), XCB_XKB_ID_USE_CORE_KBD, XCB_XKB_NAME_DETAIL_GROUP_NAMES | XCB_XKB_NAME_DETAIL_SYMBOLS);
 
     if(xcbReply.error()) {
-        throw std::runtime_error("xcb_xkb_get_names");
+        qWarning() << "failed xcb_xkb_get_names";
+        return {};
     }
 
     if(auto & reply = xcbReply.reply()) {
@@ -1049,14 +1076,15 @@ QString XcbConnection::getSymbolsLabel(void) const {
         return getAtomName(list.symbolsName);
     }
 
-    return nullptr;
+    return {};
 }
 
 QStringList XcbConnection::getXkbNames(void) const {
     auto xcbReply = getReplyFunc2(xcb_xkb_get_names, conn.get(), XCB_XKB_ID_USE_CORE_KBD, XCB_XKB_NAME_DETAIL_GROUP_NAMES | XCB_XKB_NAME_DETAIL_SYMBOLS);
 
     if(xcbReply.error()) {
-        throw std::runtime_error("xcb_xkb_get_names");
+        qWarning() << "failed xcb_xkb_get_names";
+        return {};
     }
 
     QStringList res;
@@ -1081,6 +1109,11 @@ bool XcbConnection::switchXkbLayout(int layout) {
     // next
     if(layout < 0) {
         auto names = getXkbNames();
+
+        if(names.isEmpty()) {
+            return false;
+        }
+
         layout = (getXkbLayout() + 1) % names.size();
     }
 
@@ -1101,7 +1134,8 @@ int XcbConnection::getXkbLayout(void) const {
     auto xcbReply = getReplyFunc2(xcb_xkb_get_state, conn.get(), XCB_XKB_ID_USE_CORE_KBD);
 
     if(xcbReply.error()) {
-        throw std::runtime_error("xcb_xkb_get_state");
+        qWarning() << "failed xcb_xkb_get_state";
+        return 0;
     }
 
     if(auto & reply = xcbReply.reply()) {
@@ -1206,6 +1240,21 @@ xcb_window_t XcbConnection::getPropertyWindow(xcb_window_t win, xcb_atom_t prop,
     return XCB_WINDOW_NONE;
 }
 
+QPair<QString, QString> XcbConnection::getWindowClass(xcb_window_t win) const {
+    auto list = getPropertyStringList(win, XCB_ATOM_WM_CLASS);
+
+    list.removeAll(QString());
+
+    if(list.isEmpty()) {
+        return {};
+    }
+
+    QString instance = list.at(0);
+    QString cls = (list.size() > 1) ? list.at(1) : instance;
+
+    return {instance, cls};
+}
+
 QStringList XcbConnection::getPropertyStringList(xcb_window_t win, xcb_atom_t prop) const {
     auto xcbReply = getReplyFunc2(xcb_get_property, conn.get(), false, win, prop, XCB_ATOM_STRING, 0, ~0);
     QStringList res;
@@ -1217,6 +1266,10 @@ QStringList XcbConnection::getPropertyStringList(xcb_window_t win, xcb_atom_t pr
     if(auto & reply = xcbReply.reply()) {
         int len = xcb_get_property_value_length(reply.get());
         auto ptr = static_cast<const char*>(xcb_get_property_value(reply.get()));
+
+        if(len <= 0 || ! ptr) {
+            return res;
+        }
 
         for(auto & ba : QByteArray(ptr, len - (ptr[len - 1] ? 0 : 1 /* remove last nul */)).split(0)) {
             res << QString(ba);
@@ -1237,7 +1290,7 @@ XcbEventsPool::XcbEventsPool(bool debug, QObject* obj) : QThread(obj), XcbConnec
 XcbEventsPool::~XcbEventsPool() {
     stop();
 
-    if(! wait(1000)) {
+    if(! wait(3000)) {
         terminate();
         wait();
     }
@@ -1476,7 +1529,7 @@ bool XcbEventsPool::xkbStateEvent(const xcb_xkb_state_notify_event_t* sn) {
                        arg((int) sn->compatState, 2, 16, QChar('0')).
                        arg((int) sn->grabMods, 2, 16, QChar('0')).
                        arg((int) sn->compatGrabMods, 2, 16, QChar('0')).
-                       arg((int) sn->lookupMods, 2, 18, QChar('0')).
+                       arg((int) sn->lookupMods, 2, 16, QChar('0')).
                        arg((int) sn->compatLoockupMods, 2, 18, QChar('0')).
                        arg((int) sn->ptrBtnState, 4, 16, QChar('0')).
                        arg((int) sn->changed, 4, 16, QChar('0')).
